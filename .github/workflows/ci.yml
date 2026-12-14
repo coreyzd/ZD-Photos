@@ -60,6 +60,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # The viewer's touch handling (swipes, flicks, pinches) with simulated fingers.
+      - name: Touch tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_CONTROLS_STYLE: Basic
+        run: '"$QT_ROOT_DIR/bin/qmltestrunner" -input crates/zd-app/tests/qml'
       - name: Build release binaries
         run: cargo build --release -p zd-cli -p zd-app
       - name: Bundle Qt next to the app (Windows)

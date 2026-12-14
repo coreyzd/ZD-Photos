@@ -4,37 +4,24 @@ import QtQuick.Layouts
 
 // Full-screen photo/video viewer, over the whole window.
 //
-// * Shows the grid thumbnail at once, then the sharp 2560 px preview (local cache, the Home
-//   Library's shared cache, or made from the original on a worker thread), then, when she
-//   zooms past what the preview holds, the original file.
-// * Arrows / Home / End / swipe to move; wheel, pinch, double-click or double-tap to zoom;
-//   drag to pan. I = info panel, F = full screen, Esc = back to the grid.
+// * Photos sit side by side in a horizontal paging list, so a swipe or a flick slides the
+//   next one in under her finger, with momentum, the way phone galleries feel.
+// * Each page shows the grid thumbnail at once, then the sharp 2560 px preview (local cache,
+//   the Home Library's shared cache, or made from the original on a worker thread), then,
+//   when she zooms past what the preview holds, the original file.
+// * Zoom: pinch, wheel, + / -, double-click or double-tap. Zoomed in, a drag pans (with
+//   momentum) instead of swiping. I = info panel, F = full screen, Esc = back to the grid.
 FocusScope {
     id: viewer
 
     required property var library
     signal closed(int index)
 
-    property int index: -1
-    property int photoId: -1
-    property bool video: false
-    property string thumbSource: ""
-    property string previewSource: ""
-    property string originalSource: ""
-    property string videoSource: ""
-    property string error: ""
+    readonly property int index: list.currentIndex
+    readonly property var page: list.currentItem
     property var info: ({})
     property bool infoOpen: false
     property bool chrome: true
-
-    // Zoom 1 = whole photo fits. The photo is laid out at fitW*zoom x fitH*zoom at (panX, panY).
-    property real zoom: 1
-    property real panX: 0
-    property real panY: 0
-    property real swipe: 0          // finger offset while swiping to the next photo
-    readonly property bool zoomed: zoom > 1.01
-    readonly property real maxZoom: 8
-
     property int restoreVisibility: Window.Windowed
 
     readonly property color ink: "#e3e3e3"
@@ -46,8 +33,10 @@ FocusScope {
     // ------------------------------------------------------------------ opening and moving
 
     function openAt(i) {
+        list.model = library.count
+        jumpTo(i)              // before showing, so no other page (or its video) starts first
         visible = true
-        show(i)
+        info = JSON.parse(library.infoJson(index))
         forceActiveFocus()
     }
 
@@ -55,31 +44,21 @@ FocusScope {
         const w = Window.window
         if (w && w.visibility === Window.FullScreen)
             exitFullScreen()
+        const i = index
         visible = false
-        videoSource = ""
-        closed(index)
+        list.model = 0          // drops the pages (and stops any video)
+        closed(i)
     }
 
-    function show(i) {
-        if (i < 0 || i >= library.count)
+    // Straight to a photo, no sliding past everything in between.
+    function jumpTo(i) {
+        if (i < 0 || i >= list.count)
             return
-        index = i
-        photoId = library.photoId(i)
-        video = library.isVideo(i)
-        error = ""
-        originalSource = ""
-        thumbSource = library.thumbUrl(i)
-        videoSource = video ? library.videoUrl(i) : ""
-        previewSource = library.previewUrl(i)   // empty: on its way, see onPreviewReady
-        info = JSON.parse(library.infoJson(i))
-        resetZoom()
-        // Have the neighbours ready before she gets there.
-        if (i + 1 < library.count) library.previewUrl(i + 1)
-        if (i > 0) library.previewUrl(i - 1)
+        list.positionViewAtIndex(i, ListView.Beginning)
+        list.currentIndex = i
     }
-
-    function next() { if (index + 1 < library.count) show(index + 1) }
-    function prev() { if (index > 0) show(index - 1) }
+    function next() { if (index + 1 < list.count) list.incrementCurrentIndex() }
+    function prev() { if (index > 0) list.decrementCurrentIndex() }
 
     function toggleFullScreen() {
         const w = Window.window
@@ -98,233 +77,281 @@ FocusScope {
 
     Connections {
         target: viewer.library
-        function onPreviewReady(id, url, err) {
-            if (id !== viewer.photoId)
-                return   // a neighbour being prefetched
-            if (url !== "") viewer.previewSource = url
-            else viewer.error = err
-        }
         // A scan added photos: positions shift, keep showing the same one.
         function onRevisionChanged() {
-            if (!viewer.visible)
+            if (!viewer.visible || !viewer.page)
                 return
-            const i = viewer.library.indexOf(viewer.photoId)
-            if (i >= 0) viewer.index = i
-        }
-    }
-
-    // ------------------------------------------------------------------ zoom maths
-
-    function clampPan() {
-        const w = area.fitW * zoom, h = area.fitH * zoom
-        panX = w <= area.width ? (area.width - w) / 2 : Math.min(0, Math.max(area.width - w, panX))
-        panY = h <= area.height ? (area.height - h) / 2 : Math.min(0, Math.max(area.height - h, panY))
-    }
-    function resetZoom() {
-        zoom = 1
-        clampPan()
-    }
-    // Zoom to z keeping the point (px, py) of the view still.
-    function zoomAt(px, py, z) {
-        z = Math.max(1, Math.min(maxZoom, z))
-        const u = (px - panX) / (area.fitW * zoom)
-        const v = (py - panY) / (area.fitH * zoom)
-        zoom = z
-        panX = px - u * area.fitW * z
-        panY = py - v * area.fitH * z
-        clampPan()
-        // Past the preview's own pixels: bring in the original, if it can be shown.
-        if (area.fitW * z > preview.implicitWidth * 1.1 && originalSource === "" && !video)
-            originalSource = library.originalUrl(index)
-    }
-    // Double-click / double-tap: fit <-> roughly 1:1 with the original.
-    function toggleZoom(px, py) {
-        if (zoomed) {
-            resetZoom()
-        } else {
-            const full = (info.width || preview.implicitWidth || 2560) / area.fitW
-            zoomAt(px, py, Math.max(2, Math.min(maxZoom, full)))
+            const id = viewer.page.photoId
+            list.model = viewer.library.count
+            viewer.jumpTo(Math.max(0, viewer.library.indexOf(id)))
         }
     }
 
     Rectangle { anchors.fill: parent; color: "black" }
 
-    // ------------------------------------------------------------------ the photo
+    // ------------------------------------------------------------------ the photos
     Item {
         id: area
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: viewer.infoOpen ? panel.left : parent.right
-        clip: true
 
-        readonly property real aspect: preview.status === Image.Ready ? preview.implicitWidth / preview.implicitHeight
-                                     : thumb.status === Image.Ready ? thumb.implicitWidth / thumb.implicitHeight
-                                     : 1.5
-        readonly property real fitW: Math.min(width, height * aspect)
-        readonly property real fitH: fitW / aspect
-        onFitWChanged: viewer.clampPan()
-        onHeightChanged: viewer.clampPan()
-
-        Item {
-            id: stage
-            x: viewer.panX + viewer.swipe
-            y: viewer.panY
-            width: area.fitW * viewer.zoom
-            height: area.fitH * viewer.zoom
-
-            Image {
-                id: thumb
-                anchors.fill: parent
-                source: viewer.thumbSource
-                smooth: true
-                visible: preview.status !== Image.Ready
-            }
-            Image {
-                id: preview
-                anchors.fill: parent
-                source: viewer.previewSource
-                asynchronous: true
-                smooth: true
-                mipmap: true
-            }
-            Image {
-                id: original
-                anchors.fill: parent
-                source: viewer.originalSource
-                asynchronous: true
-                autoTransform: true   // the original carries her camera's rotation flag
-                smooth: true
-                mipmap: true
-                visible: status === Image.Ready
-            }
-        }
-
-        // Videos play over their poster frame.
-        Loader {
-            id: videoLoader
+        ListView {
+            id: list
             anchors.fill: parent
-            active: viewer.visible && viewer.video && viewer.videoSource !== ""
-            source: "VideoPane.qml"
-            onLoaded: item.source = Qt.binding(() => viewer.videoSource)
-        }
+            orientation: ListView.Horizontal
+            clip: true
+            model: 0
+            snapMode: ListView.SnapOneItem
+            highlightRangeMode: ListView.StrictlyEnforceRange
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: width
+            highlightMoveDuration: 220
+            boundsBehavior: Flickable.StopAtBounds
+            flickDeceleration: 4000
+            maximumFlickVelocity: 6000
+            cacheBuffer: Math.max(1, width)     // the neighbours are ready before she gets there
+            // Zoomed in (or mid-pinch), drags belong to the photo, not to paging.
+            interactive: !(currentItem && (currentItem.zoomed || currentItem.pinching))
 
-        WheelHandler {
-            enabled: !viewer.video
-            target: null
-            onWheel: (event) => viewer.zoomAt(event.x, event.y, viewer.zoom * Math.pow(2, event.angleDelta.y / 480))
-        }
+            onCurrentIndexChanged: {
+                if (currentIndex >= 0 && viewer.visible)
+                    viewer.info = JSON.parse(viewer.library.infoJson(currentIndex))
+            }
+            // Window resized, full screen, info panel: stay on the same photo.
+            onWidthChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Beginning)
 
-        PinchHandler {
-            id: pinch
-            enabled: !viewer.video
-            target: null
-            property real startZoom: 1
-            property point last
-            onActiveChanged: {
-                if (active) {
-                    startZoom = viewer.zoom
-                    last = centroid.position
+            delegate: Item {
+                id: page
+                required property int index
+                width: list.width
+                height: list.height
+
+                readonly property int photoId: viewer.library.photoId(index)
+                readonly property bool video: viewer.library.isVideo(index)
+                readonly property bool current: ListView.isCurrentItem
+                readonly property string thumbSource: viewer.library.thumbUrl(index)
+                readonly property string videoSource: video ? viewer.library.videoUrl(index) : ""
+                property string previewSource: ""
+                property string originalSource: ""
+                property string error: ""
+
+                property real zoom: 1
+                readonly property bool zoomed: zoom > 1.01
+                readonly property bool pinching: pinch.active
+                readonly property real maxZoom: 8
+
+                readonly property real aspect: preview.status === Image.Ready ? preview.implicitWidth / preview.implicitHeight
+                                             : thumb.status === Image.Ready ? thumb.implicitWidth / thumb.implicitHeight
+                                             : 1.5
+                readonly property real fitW: Math.min(width, height * aspect)
+                readonly property real fitH: fitW / aspect
+
+                Component.onCompleted: previewSource = viewer.library.previewUrl(index)
+                onCurrentChanged: if (!current) resetZoom()
+
+                Connections {
+                    target: viewer.library
+                    function onPreviewReady(id, url, err) {
+                        if (id !== page.photoId)
+                            return
+                        if (url !== "") page.previewSource = url
+                        else page.error = err
+                    }
                 }
-            }
-            onActiveScaleChanged: {
-                if (active)
-                    viewer.zoomAt(centroid.position.x, centroid.position.y, startZoom * activeScale)
-            }
-            onCentroidChanged: {
-                if (!active)
-                    return
-                viewer.panX += centroid.position.x - last.x
-                viewer.panY += centroid.position.y - last.y
-                last = centroid.position
-                viewer.clampPan()
-            }
-        }
 
-        // Drag: pans when zoomed in, otherwise swipes to the next / previous photo.
-        DragHandler {
-            id: drag
-            target: null
-            enabled: !pinch.active
-            property real lastX: 0
-            property real lastY: 0
-            onActiveChanged: {
-                if (active) {
-                    lastX = 0
-                    lastY = 0
-                    return
+                function resetZoom() {
+                    zoom = 1
+                    flick.contentX = 0
+                    flick.contentY = 0
                 }
-                const s = viewer.swipe
-                viewer.swipe = 0
-                if (!viewer.zoomed && Math.abs(s) > Math.min(120, area.width * 0.12)) {
-                    if (s < 0) viewer.next()
-                    else viewer.prev()
+                // Zoom to z keeping the point p (in this page's coordinates) still under the
+                // finger / pointer.
+                function zoomAt(p, z) {
+                    z = Math.max(1, Math.min(maxZoom, z))
+                    const u = (flick.contentX + p.x - photo.x) / photo.width
+                    const v = (flick.contentY + p.y - photo.y) / photo.height
+                    zoom = z
+                    flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width,
+                                                          photo.x + u * photo.width - p.x))
+                    flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height,
+                                                          photo.y + v * photo.height - p.y))
+                    // Past the preview's own pixels: bring in the original, if it can be shown.
+                    if (fitW * z > preview.implicitWidth * 1.1 && originalSource === "" && !video)
+                        originalSource = viewer.library.originalUrl(index)
                 }
-            }
-            onActiveTranslationChanged: {
-                const dx = activeTranslation.x - lastX, dy = activeTranslation.y - lastY
-                lastX = activeTranslation.x
-                lastY = activeTranslation.y
-                if (viewer.zoomed) {
-                    viewer.panX += dx
-                    viewer.panY += dy
-                    viewer.clampPan()
-                } else {
-                    viewer.swipe = activeTranslation.x
+                function zoomAtScene(sx, sy, z) { zoomAt(mapFromItem(null, sx, sy), z) }
+                // Which point of the photo (0..1, 0..1) is under this scene position (tests).
+                function photoPointAt(sx, sy) {
+                    const p = mapFromItem(null, sx, sy)
+                    return Qt.point((flick.contentX + p.x - photo.x) / photo.width,
+                                    (flick.contentY + p.y - photo.y) / photo.height)
                 }
-            }
-        }
+                // Double-click / double-tap: fit <-> roughly 1:1 with the original.
+                function toggleZoom(sx, sy) {
+                    if (zoomed) {
+                        resetZoom()
+                    } else {
+                        const full = ((current ? viewer.info.width : 0) || preview.implicitWidth || 2560) / fitW
+                        zoomAtScene(sx, sy, Math.max(2, Math.min(maxZoom, full)))
+                    }
+                }
+                function panBy(dx, dy) {
+                    flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - dx))
+                    flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, flick.contentY - dy))
+                }
 
-        TapHandler {
-            enabled: !viewer.video
-            onDoubleTapped: (eventPoint) => viewer.toggleZoom(eventPoint.position.x, eventPoint.position.y)
-        }
-        // On the touchscreen a single tap hides / shows the buttons, like the Photos app.
-        TapHandler {
-            acceptedDevices: PointerDevice.TouchScreen
-            onSingleTapped: viewer.chrome = !viewer.chrome
-        }
+                Flickable {
+                    id: flick
+                    anchors.fill: parent
+                    contentWidth: Math.max(width, page.fitW * page.zoom)
+                    contentHeight: Math.max(height, page.fitH * page.zoom)
+                    interactive: page.zoomed && !page.pinching
+                    boundsBehavior: Flickable.StopAtBounds
+                    maximumFlickVelocity: 8000
+                    clip: true
 
-        BusyIndicator {
-            anchors.centerIn: parent
-            running: viewer.visible && viewer.previewSource === "" && viewer.error === "" && !viewer.video
-            visible: running
-        }
-        BusyIndicator {
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 16
-            width: 32
-            height: 32
-            running: original.status === Image.Loading
-            visible: running
-        }
+                    Item {
+                        id: photo
+                        width: page.fitW * page.zoom
+                        height: page.fitH * page.zoom
+                        x: (flick.contentWidth - width) / 2
+                        y: (flick.contentHeight - height) / 2
 
-        // Messages: preview couldn't be made, drive unplugged, no video support...
-        Rectangle {
-            readonly property string text: viewer.error !== "" && thumb.status !== Image.Ready
-                    ? "Can't show this photo: " + viewer.error
-                : viewer.video && viewer.videoSource === ""
-                    ? "This video's drive isn't plugged in. Plug it in to play it."
-                : viewer.video && videoLoader.status === Loader.Error
-                    ? "Video playback needs Qt Multimedia, which isn't installed."
-                : viewer.error !== "" && viewer.previewSource === ""
-                    ? "Showing a small preview: " + viewer.error + "."
-                : ""
-            visible: text !== ""
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 24
-            width: msg.implicitWidth + 32
-            height: 36
-            radius: 18
-            color: "#cc202020"
-            Label {
-                id: msg
-                anchors.centerIn: parent
-                text: parent.text
-                color: viewer.ink
-                font.pixelSize: 13
+                        Image {
+                            id: thumb
+                            anchors.fill: parent
+                            source: page.thumbSource
+                            smooth: true
+                            visible: preview.status !== Image.Ready
+                        }
+                        Image {
+                            id: preview
+                            anchors.fill: parent
+                            source: page.previewSource
+                            asynchronous: true
+                            smooth: true
+                            mipmap: true
+                        }
+                        Image {
+                            id: original
+                            anchors.fill: parent
+                            source: page.originalSource
+                            asynchronous: true
+                            autoTransform: true   // the original carries her camera's rotation flag
+                            smooth: true
+                            mipmap: true
+                            visible: status === Image.Ready
+                        }
+                    }
+
+                    // Handlers declared here sit on the content, so they see touches before
+                    // the Flickable (and the paging list) do. Positions are taken in scene
+                    // coordinates and mapped, so nothing depends on how far it's scrolled.
+                    PinchHandler {
+                        id: pinch
+                        enabled: !page.video
+                        target: null
+                        grabPermissions: PointerHandler.CanTakeOverFromAnything
+                        property real startZoom: 1
+                        property point last
+                        onActiveChanged: {
+                            if (active) {
+                                startZoom = page.zoom
+                                last = centroid.scenePosition
+                            } else if (page.zoom < 1.05) {
+                                page.resetZoom()
+                            }
+                        }
+                        onActiveScaleChanged: {
+                            if (active)
+                                page.zoomAtScene(centroid.scenePosition.x, centroid.scenePosition.y,
+                                                 startZoom * activeScale)
+                        }
+                        onCentroidChanged: {
+                            if (!active)
+                                return
+                            const p = centroid.scenePosition
+                            page.panBy(p.x - last.x, p.y - last.y)
+                            last = p
+                        }
+                    }
+
+                    WheelHandler {
+                        enabled: !page.video
+                        acceptedDevices: PointerDevice.Mouse
+                        target: null
+                        onWheel: (event) => {
+                            const p = point.scenePosition
+                            page.zoomAtScene(p.x, p.y, page.zoom * Math.pow(2, event.angleDelta.y / 480))
+                        }
+                    }
+
+                    TapHandler {
+                        enabled: !page.video
+                        onDoubleTapped: (eventPoint) => page.toggleZoom(eventPoint.scenePosition.x,
+                                                                         eventPoint.scenePosition.y)
+                    }
+                    // On the touchscreen a single tap hides / shows the buttons, like the Photos app.
+                    TapHandler {
+                        acceptedDevices: PointerDevice.TouchScreen
+                        onSingleTapped: viewer.chrome = !viewer.chrome
+                    }
+                }
+
+                // Videos play over their poster frame, on the current page only.
+                Loader {
+                    id: videoLoader
+                    anchors.fill: parent
+                    active: page.current && viewer.visible && page.video && page.videoSource !== ""
+                    source: "VideoPane.qml"
+                    onLoaded: item.source = Qt.binding(() => page.videoSource)
+                }
+                property alias videoPane: videoLoader.item
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    running: page.current && page.previewSource === "" && page.error === "" && !page.video
+                    visible: running
+                }
+                BusyIndicator {
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 16
+                    width: 32
+                    height: 32
+                    running: original.status === Image.Loading
+                    visible: running
+                }
+
+                // Messages: preview couldn't be made, drive unplugged, no video support...
+                Rectangle {
+                    readonly property string text: page.error !== "" && thumb.status !== Image.Ready
+                            ? "Can't show this photo: " + page.error
+                        : page.video && page.videoSource === ""
+                            ? "This video's drive isn't plugged in. Plug it in to play it."
+                        : page.video && videoLoader.status === Loader.Error
+                            ? "Video playback needs Qt Multimedia, which isn't installed."
+                        : page.error !== "" && page.previewSource === ""
+                            ? "Showing a small preview: " + page.error + "."
+                        : ""
+                    visible: text !== ""
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 24
+                    width: msg.implicitWidth + 32
+                    height: 36
+                    radius: 18
+                    color: "#cc202020"
+                    Label {
+                        id: msg
+                        anchors.centerIn: parent
+                        text: parent.text
+                        color: viewer.ink
+                        font.pixelSize: 13
+                    }
+                }
             }
         }
 
@@ -342,7 +369,7 @@ FocusScope {
             onClicked: viewer.prev()
         }
         RoundButton {
-            visible: viewer.chrome && viewer.index + 1 < viewer.library.count
+            visible: viewer.chrome && viewer.index + 1 < list.count
             anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
@@ -392,7 +419,7 @@ FocusScope {
                     Label {
                         text: (viewer.info.name ? viewer.info.name + "  ·  " : "")
                               + (viewer.index + 1).toLocaleString(Qt.locale(), "f", 0) + " of "
-                              + viewer.library.count.toLocaleString(Qt.locale(), "f", 0)
+                              + list.count.toLocaleString(Qt.locale(), "f", 0)
                         color: viewer.quiet
                         font.pixelSize: 12
                         elide: Text.ElideRight
@@ -400,11 +427,11 @@ FocusScope {
                     }
                 }
                 ToolButton {
-                    visible: viewer.zoomed
-                    text: Math.round(viewer.zoom * 100) + "%"
+                    visible: viewer.page ? viewer.page.zoomed : false
+                    text: viewer.page ? Math.round(viewer.page.zoom * 100) + "%" : ""
                     font.pixelSize: 13
                     focusPolicy: Qt.NoFocus
-                    onClicked: viewer.resetZoom()
+                    onClicked: viewer.page.resetZoom()
                     ToolTip.visible: hovered
                     ToolTip.text: "Fit to screen (0)"
                 }
@@ -582,25 +609,30 @@ FocusScope {
         }
     }
 
+
     // ------------------------------------------------------------------ keyboard
     Keys.onPressed: (event) => {
+        const p = page
+        const mid = p ? p.mapToItem(null, p.width / 2, p.height / 2) : Qt.point(0, 0)
         switch (event.key) {
         case Qt.Key_Right: case Qt.Key_PageDown: next(); break
         case Qt.Key_Left: case Qt.Key_PageUp: prev(); break
-        case Qt.Key_Home: show(0); break
-        case Qt.Key_End: show(library.count - 1); break
+        case Qt.Key_Home: jumpTo(0); break
+        case Qt.Key_End: jumpTo(list.count - 1); break
         case Qt.Key_Escape: case Qt.Key_Backspace: close(); break
         case Qt.Key_I: infoOpen = !infoOpen; break
         case Qt.Key_F: case Qt.Key_F11: toggleFullScreen(); break
         case Qt.Key_Space:
-            if (videoLoader.item) videoLoader.item.toggle()
+            if (p && p.videoPane) p.videoPane.toggle()
             else next()
             break
         case Qt.Key_Plus: case Qt.Key_Equal:
-            zoomAt(area.width / 2, area.height / 2, zoom * 1.5); break
+            if (p) p.zoomAtScene(mid.x, mid.y, p.zoom * 1.5)
+            break
         case Qt.Key_Minus:
-            zoomAt(area.width / 2, area.height / 2, zoom / 1.5); break
-        case Qt.Key_0: resetZoom(); break
+            if (p) p.zoomAtScene(mid.x, mid.y, p.zoom / 1.5)
+            break
+        case Qt.Key_0: if (p) p.resetZoom(); break
         default:
             return
         }

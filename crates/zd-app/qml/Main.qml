@@ -313,10 +313,67 @@ ApplicationWindow {
             Layout.margins: 8
             clip: true
             model: library.count
-            cellWidth: sizeSlider.value + 4
-            cellHeight: sizeSlider.value + 4
+            // Columns fill the width exactly, leaving a gutter for the scrollbar.
+            readonly property real usable: width - 22
+            readonly property int columns: Math.max(1, Math.floor(usable / (sizeSlider.value + 4)))
+            cellWidth: Math.floor(usable / columns)
+            cellHeight: cellWidth
             cacheBuffer: 2000
-            ScrollBar.vertical: ScrollBar {}
+            // Tiles are recycled instead of rebuilt while scrolling: smooth even when flicking
+            // through 200,000 photos.
+            reuseItems: true
+            // A hard flick should really travel (Qt's defaults stop after a screen or two), and
+            // repeated flicks keep adding speed.
+            maximumFlickVelocity: 16000
+            flickDeceleration: 1200
+            boundsBehavior: Flickable.StopAtBounds
+            pixelAligned: true
+
+            // Always there, wide enough for a finger, and never shrunk below a grabbable size
+            // however big the library gets.
+            ScrollBar.vertical: ScrollBar {
+                id: gridBar
+                policy: ScrollBar.AlwaysOn
+                padding: 4
+                minimumSize: Math.min(1, 72 / Math.max(1, gridBar.height))
+                contentItem: Rectangle {
+                    implicitWidth: 10
+                    implicitHeight: 72
+                    radius: 5
+                    color: gridBar.pressed ? win.accent : gridBar.hovered ? "#9a9a9a" : "#6e6e6e"
+                }
+                background: Rectangle {
+                    implicitWidth: 18
+                    color: gridBar.pressed || gridBar.hovered ? "#26ffffff" : "transparent"
+                    radius: 9
+                }
+            }
+
+            // While dragging the scrollbar: which date she's at.
+            Rectangle {
+                parent: grid
+                visible: gridBar.pressed && dateLabel.text !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: 28
+                y: Math.max(0, Math.min(grid.height - height,
+                                        gridBar.y + gridBar.contentItem.y + gridBar.contentItem.height / 2 - height / 2))
+                width: dateLabel.implicitWidth + 24
+                height: 32
+                radius: 16
+                color: "#303030"
+                border.color: "#444444"
+                Label {
+                    id: dateLabel
+                    anchors.centerIn: parent
+                    color: win.ink
+                    font.pixelSize: 13
+                    text: {
+                        if (!gridBar.pressed) return ""
+                        const i = grid.indexAt(grid.cellWidth / 2, grid.contentY + grid.cellHeight / 2)
+                        return i < 0 ? "" : library.caption(i).split(" \u00B7 ")[0]
+                    }
+                }
+            }
 
             delegate: Item {
                 required property int index

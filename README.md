@@ -36,6 +36,8 @@ Requires Rust 1.82+, libheif 1.17+ (for Pixel/iPhone HEIC photos) and, for the a
 cargo test --workspace
 cargo run -p zd-app            # the app
 cargo run -p zd-cli -- --help  # the command-line tool
+# The viewer's touch handling (swipe, flick, pinch) with simulated fingers:
+QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input crates/zd-app/tests/qml  # Fedora path
 ```
 
 The app and `zdp` share one catalog, so photos added with either show up in both. If cxx-qt can't find Qt, set `QMAKE` to your `qmake6` (e.g. `QMAKE=/usr/bin/qmake6`).
@@ -91,10 +93,10 @@ Click (or tap) a photo to open it over the whole window.
 
 | | |
 | --- | --- |
-| Next / previous | → ← keys, Page Up/Down, the arrows at the sides, or swipe on the touchscreen |
+| Next / previous | → ← keys, Page Up/Down, the arrows at the sides, or swipe / flick (touchscreen or mouse drag) |
 | First / last | Home / End |
 | Zoom | Mouse wheel, pinch, + / −; double-click or double-tap for 100%, again to fit; 0 fits |
-| Move around when zoomed | Drag |
+| Move around when zoomed | Drag (it keeps gliding after a flick) |
 | Info panel (date, camera, lens, size, location, tags, which drives have it) | I, or the ⓘ button |
 | Full screen | F or F11 |
 | Play / pause a video | Space, or click it |
